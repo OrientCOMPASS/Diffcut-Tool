@@ -340,6 +340,7 @@ public final class MainActivity extends Activity {
                 :entry.optBoolean("measureFailed",false)?"无法统计大小":"正在统计大小…";
             text(panel,"大小   "+label,13,MUTED,false);
             if(!entry.optBoolean("measured",false) && !entry.optBoolean("measureFailed",false)) measure(id,entry);
+            text(panel,"启动EXE   "+(entry.optString("exe","").isEmpty()?"自动":entry.optString("exe","")),13,MUTED,false);
         }
         gap(panel,compact?16:26);
         TextView play=action(panel,"▶   开始游戏",true);play.setTextSize(17);play.setMinHeight(dp(compact?48:56));
@@ -352,10 +353,12 @@ public final class MainActivity extends Activity {
                 record.put("lastPlayed",System.currentTimeMillis());
                 saveManifest(); dirtyOrder=true;
             } catch(JSONException ignored) { }
-            startActivity(new Intent(this,PlayerActivity.class).putExtra("id",id).putExtra("tree",uri));
+            startActivity(new Intent(this,PlayerActivity.class).putExtra("id",id).putExtra("tree",uri)
+                .putExtra("exe",entry.optString("exe","")));
         });
         gap(panel,compact?6:12);
         LinearLayout buttons=new LinearLayout(this);panel.addView(buttons,-1,-2);
+        if(!legacy)secondary(buttons,"启动EXE",()->chooseExe(id,entry));
         secondary(buttons,"虚拟按键",()->startActivity(new Intent(this,PadEditor.class).putExtra("id",id)));
         secondary(buttons,"渲染模式",()->new RendererSettings(this,id,entry.optString("engine")).choose(this));
         if(!legacy)secondary(buttons,entry.optBoolean("processed")?"已裁剪":"本地裁剪",()->openCut(folder,entry.optBoolean("processed")));
@@ -424,6 +427,51 @@ public final class MainActivity extends Activity {
         }
         pendingCut=new CutSpec(saved,DocumentsContract.getTreeDocumentId(Uri.parse(saved)),folder);
         if(cutService!=null) startPendingCut(); else ensureCutBound();
+    }
+    private void chooseExe(String id,JSONObject entry) {
+        if(busy) return;
+        String uri=entry.optString("tree");
+        if(uri.isEmpty()) return;
+        worker.execute(()->{
+            List<String> exes; String error=null;
+            try { exes=GameTree.findExeFiles(MainActivity.this,Uri.parse(uri)); }
+            catch(Exception e) {
+                exes=null;
+                error=e.getMessage()==null?"无法读取游戏目录":e.getMessage();
+            }
+            final List<String> found=exes; final String message=error;
+            runOnUiThread(()->{
+                if(isFinishing() || isDestroyed()) return;
+                if(found==null) {
+                    Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if(found.isEmpty()) {
+                    Toast.makeText(this,"游戏目录内未找到 EXE 文件",Toast.LENGTH_LONG).show();
+                    return;
+                }
+                List<String> choices=new ArrayList<>();
+                choices.add("自动（默认）");
+                choices.addAll(found);
+                String current=entry.optString("exe","");
+                int checked=0;
+                for(int i=0;i<found.size();i++)
+                    if(found.get(i).equalsIgnoreCase(current)) {checked=i+1;break;}
+                new AlertDialog.Builder(this).setTitle("手动指定启动 EXE")
+                    .setSingleChoiceItems(choices.toArray(new String[0]),checked,(dialog,which)->{
+                        try {
+                            String selected=which==0?"":choices.get(which);
+                            if(selected.isEmpty()) entry.remove("exe"); else entry.put("exe",selected);
+                            manifest.put(id,entry);
+                            saveManifest();
+                        } catch(JSONException ignored) { }
+                        dialog.dismiss();
+                        drawLibrary();
+                        Toast.makeText(this,"下次启动游戏生效",Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("取消",null).show();
+            });
+        });
     }
     private final CutWindow.Listener cutListener=new CutWindow.Listener() {
         @Override public void onCutFinished(boolean success) {
@@ -599,6 +647,7 @@ public final class MainActivity extends Activity {
                             .put("engine",game.engine).put("delta",game.delta).put("mtime",folder.mtime)
                             .put("processed",game.delta || game.exists("js/cgt-webp.json") || game.exists("js/cgt-audio.json") || game.shared());
                         if(prev!=null) entry.put("lastPlayed",prev.optLong("lastPlayed",0));
+                        if(prev!=null && prev.has("exe")) entry.put("exe",prev.optString("exe",""));
                         metadata(game,id,entry); found.put(id,entry);
                     } catch(IOException bad) { ignored++; }
                 }
